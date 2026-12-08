@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Desert Turret vs Zombies</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #1b140e;
+      color: #f7ebd9;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      gap: 10px;
+      user-select: none;
+    }
+    .hud {
+      width: 900px;
+      max-width: 96vw;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #2c1f14;
+      border: 2px solid #5c3f26;
+      border-radius: 10px;
+      padding: 10px 16px;
+      font-weight: 600;
+    }
+    canvas {
+      width: 900px;
+      max-width: 96vw;
+      height: 560px;
+      max-height: 75vh;
+      background: #e3b778;
+      border: 3px solid #6b4728;
+      border-radius: 12px;
+      box-shadow: 0 12px 35px rgba(0, 0, 0, 0.55);
+      display: block;
+    }
+    .hint {
+      font-size: 13px;
+      color: #cbb28e;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div>HP: <span id="hp">100</span></div>
+    <div>Счёт: <span id="score">0</span></div>
+    <div>Волна: <span id="wave">1</span></div>
+  </div>
+  <canvas id="game" width="900" height="560"></canvas>
+  <div class="hint">Управление: WASD или стрелки — ехать · R — рестарт при поражении</div>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    const hpEl = document.getElementById("hp");
+    const scoreEl = document.getElementById("score");
+    const waveEl = document.getElementById("wave");
+
+    const keys = {};
+    window.addEventListener("keydown", (e) => {
+      keys[e.key.toLowerCase()] = true;
+      if (e.key.toLowerCase() === "r" && state.gameOver) resetGame();
+    });
+    window.addEventListener("keyup", (e) => {
+      keys[e.key.toLowerCase()] = false;
+    });
+
+    // Декоративные камни и кактусы в пустыне
+    const props = Array.from({ length: 18 }, (_, i) => ({
+      x: ((i * 173 + 60) % (canvas.width - 80)) + 40,
+      y: ((i * 131 + 50) % (canvas.height - 80)) + 40,
+      type: i % 3 === 0 ? "cactus" : "rock",
+      r: 8 + (i % 4) * 4
+    }));
+
+    let state;
+
+    function resetGame() {
+      state = {
+        car: {
+          x: canvas.width / 2,
+          y: canvas.height / 2,
+          angle: 0,
+          speed: 0,
+          hp: 100,
+          turretAngle: 0,
+          fireCooldown: 0,
+          invulnTimer: 0
+        },
+        zombies: [],
+        bullets: [],
+        particles: [],
+        score: 0,
+        wave: 1,
+        spawnTimer: 0,
+        gameOver: false
+      };
+      syncHud();
+    }
+
+    function syncHud() {
+      hpEl.textContent = Math.max(0, Math.ceil(state.car.hp));
+      scoreEl.textContent = state.score;
+      waveEl.textContent = state.wave;
+    }
+
+    function spawnZombie() {
+      const edge = Math.floor(Math.random() * 4);
+      let x, y;
+      if (edge === 0) { x = Math.random() * canvas.width; y = -20; }
+      else if (edge === 1) { x = canvas.width + 20; y = Math.random() * canvas.height; }
+      else if (edge === 2) { x = Math.random() * canvas.width; y = canvas.height + 20; }
+      else { x = -20; y = Math.random() * canvas.height; }
+
+      const speedBoost = Math.min(1.4, state.wave * 0.08);
+      state.zombies.push({
+        x,
+        y,
+        r: 14,
+        speed: (58 + Math.random() * 28) * speedBoost,
+        hp: 25 + (state.wave - 1) * 6
+      });
+    }
+
+    function normalizeAngle(a) {
+      while (a > Math.PI) a -= Math.PI * 2;
+      while (a < -Math.PI) a += Math.PI * 2;
+      return a;
+    }
+
+    function update(dt) {
+      if (state.gameOver) return;
+
+      const { car } = state;
+      const accel = (keys["w"] || keys["arrowup"] ? 1 : 0) - (keys["s"] || keys["arrowdown"] ? 0.7 : 0);
+      const turn = (keys["d"] || keys["arrowright"] ? 1 : 0) - (keys["a"] || keys["arrowleft"] ? 1 : 0);
+
+      // Поворот машинки зависит от движения
+      const reverseFactor = car.speed < -5 ? -1 : 1;
+      if (Math.abs(car.speed) > 4) {
+        car.angle += turn * 3.1 * dt * reverseFactor;
+      }
+
+      car.speed += accel * 340 * dt;
+      car.speed *= Math.pow(0.18, dt); // трение песка
+      car.speed = Math.max(-130, Math.min(250, car.speed));
+
+      car.x += Math.cos(car.angle) * car.speed * dt;
+      car.y += Math.sin(car.angle) * car.speed * dt;
+
+      // Границы арены
+      car.x = Math.max(26, Math.min(canvas.width - 26, car.x));
+      car.y = Math.max(26, Math.min(canvas.height - 26, car.y));
+
+      if (car.invulnTimer > 0) car.invulnTimer -= dt;
+
+      // Спавн зомби и рост волн
+      state.wave = 1 + Math.floor(state.score / 120);
+      state.spawnTimer -= dt;
+      const spawnInterval = Math.max(0.32, 1.35 - state.wave * 0.1);
+      if (state.spawnTimer <= 0) {
+        spawnZombie();
+        state.spawnTimer = spawnInterval;
+      }
+
+      // Автонаведение пулемёта на крыше на ближайшего зомби
+      let nearest = null;
+      let bestDist = 360; // радиус автозахвата турели
+      for (const z of state.zombies) {
+        const d = Math.hypot(z.x - car.x, z.y - car.y);
+        if (d < bestDist) {
+          bestDist = d;
+          nearest = z;
+        }
+      }
+
+      car.fireCooldown = Math.max(0, car.fireCooldown - dt);
+
+      if (nearest) {
+        const desiredAngle = Math.atan2(nearest.y - car.y, nearest.x - car.x);
+        const diff = normalizeAngle(desiredAngle - car.turretAngle);
+        const turnSpeed = 9.5;
+        car.turretAngle += Math.sign(diff) * Math.min(Math.abs(diff), turnSpeed * dt);
+        car.turretAngle = normalizeAngle(car.turretAngle);
+
+        // Стреляем, когда ствол почти навёл на цель
+        if (Math.abs(diff) < 0.22 && car.fireCooldown <= 0) {
+          car.fireCooldown = 0.14;
+          const muzzleDist = 22;
+          state.bullets.push({
+            x: car.x + Math.cos(car.turretAngle) * muzzleDist,
+            y: car.y + Math.sin(car.turretAngle) * muzzleDist,
+            vx: Math.cos(car.turretAngle) * 640,
+            vy: Math.sin(car.turretAngle) * 640,
+            dmg: 14,
+            life: 0.75
+          });
+        }
+      }
+
+      // Обновление пуль
+      for (let i = state.bullets.length - 1; i >= 0; i--) {
+        const b = state.bullets[i];
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.life -= dt;
+
+        let hit = false;
+        for (let j = state.zombies.length - 1; j >= 0; j--) {
+          const z = state.zombies[j];
+          if (Math.hypot(z.x - b.x, z.y - b.y) < z.r + 4) {
+            z.hp -= b.dmg;
+            hit = true;
+            for (let k = 0; k < 4; k++) {
+              state.particles.push({
+                x: b.x,
+                y: b.y,
+                vx: (Math.random() - 0.5) * 140,
+                vy: (Math.random() - 0.5) * 140,
+                life: 0.25,
+                color: "#76b041"
+              });
+            }
+            if (z.hp <= 0) {
+              state.zombies.splice(j, 1);
+              state.score += 15;
+              syncHud();
+            }
+            break;
+          }
+        }
+
+        if (hit || b.life <= 0) {
+          state.bullets.splice(i, 1);
+        }
+      }
+
+      // Обновление зомби
+      for (let i = state.zombies.length - 1; i >= 0; i--) {
+        const z = state.zombies[i];
+        const ang = Math.atan2(car.y - z.y, car.x - z.x);
+        z.x += Math.cos(ang) * z.speed * dt;
+        z.y += Math.sin(ang) * z.speed * dt;
+
+        // Столкновение с машиной
+        const dist = Math.hypot(car.x - z.x, car.y - z.y);
+        if (dist < z.r + 18) {
+          // Если машина быстро едет — сбиваем зомби наездом
+          if (Math.abs(car.speed) > 135) {
+            z.hp -= 40 * dt * 10;
+            if (z.hp <= 0) {
+              state.zombies.splice(i, 1);
+              state.score += 10;
+              syncHud();
+              continue;
+            }
+          }
+          if (car.invulnTimer <= 0) {
+            car.hp -= 12;
+            car.invulnTimer = 0.55;
+            syncHud();
+            if (car.hp <= 0) {
+              state.gameOver = true;
+            }
+          }
+        }
+      }
+
+      // Частицы
+      for (let i = state.particles.length - 1; i >= 0; i--) {
+        const p = state.particles[i];
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.life -= dt;
+        if (p.life <= 0) state.particles.splice(i, 1);
+      }
+    }
+
+    function drawDesert() {
+      ctx.fillStyle = "#e3b778";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Лёгкие дюны
+      ctx.fillStyle = "#d9a864";
+      ctx.beginPath();
+      ctx.ellipse(220, 140, 170, 55, -0.15, 0, Math.PI * 2);
+      ctx.ellipse(680, 410, 210, 65, 0.12, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Камни и кактусы
+      for (const p of props) {
+        if (p.type === "rock") {
+          ctx.fillStyle = "#9c7a54";
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = "#4d8b31";
+          ctx.beginPath();
+          ctx.roundRect(p.x - 4, p.y - 12, 8, 24, 4);
+          ctx.roundRect(p.x - 10, p.y - 5, 6, 10, 3);
+          ctx.roundRect(p.x + 4, p.y - 2, 6, 10, 3);
+          ctx.fill();
+        }
+      }
+    }
+
+    function drawCar() {
+      const { car } = state;
+
+      // Лёгкий радиус автозахвата турели
+      ctx.save();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.arc(car.x, car.y, 360, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      // Корпус машинки
+      ctx.save();
+      ctx.translate(car.x, car.y);
+      ctx.rotate(car.angle);
+
+      // Колёса
+      ctx.fillStyle = "#222";
+      ctx.fillRect(-16, -20, 11, 5);
+      ctx.fillRect(6, -20, 11, 5);
+      ctx.fillRect(-16, 15, 11, 5);
+      ctx.fillRect(6, 15, 11, 5);
+
+      // Кузов
+      ctx.fillStyle = car.invulnTimer > 0 ? "#ff9e9e" : "#c84b31";
+      ctx.beginPath();
+      ctx.roundRect(-22, -15, 44, 30, 6);
+      ctx.fill();
+
+      // Лобовое стекло
+      ctx.fillStyle = "#2d4252";
+      ctx.fillRect(3, -11, 10, 22);
+      ctx.restore();
+
+      // Пулемёт на крыше (поворачивается независимо от корпуса)
+      ctx.save();
+      ctx.translate(car.x, car.y);
+      ctx.rotate(car.turretAngle);
+      ctx.fillStyle = "#3a3f47";
+      ctx.fillRect(0, -3.5, 24, 7); // ствол
+      ctx.fillStyle = "#1f2328";
+      ctx.beginPath();
+      ctx.arc(0, 0, 9, 0, Math.PI * 2); // башня
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawZombies() {
+      for (const z of state.zombies) {
+        ctx.save();
+        ctx.translate(z.x, z.y);
+        ctx.fillStyle = "#5c8d3e";
+        ctx.beginPath();
+        ctx.arc(0, 0, z.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "#355422";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // Глаза
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(3, -6, 4, 4);
+        ctx.fillRect(3, 2, 4, 4);
+        ctx.restore();
+      }
+    }
+
+    function drawBulletsAndParticles() {
+      ctx.fillStyle = "#fff275";
+      for (const b of state.bullets) {
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      for (const p of state.particles) {
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+      }
+    }
+
+    function drawGameOver() {
+      if (!state.gameOver) return;
+      ctx.fillStyle = "rgba(0, 0, 0, 0.65)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.fillStyle = "#fff";
+      ctx.textAlign = "center";
+      ctx.font = "bold 40px system-ui, sans-serif";
+      ctx.fillText("МАШИНА РАЗБИТА", canvas.width / 2, canvas.height / 2 - 20);
+
+      ctx.font = "20px system-ui, sans-serif";
+      ctx.fillText(`Итоговый счёт: ${state.score} · Нажмите R для рестарта`, canvas.width / 2, canvas.height / 2 + 24);
+    }
+
+    function render() {
+      drawDesert();
+      drawZombies();
+      drawCar();
+      drawBulletsAndParticles();
+      drawGameOver();
+    }
+
+    let lastTime = performance.now();
+    function loop(now) {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+      update(dt);
+      render();
+      requestAnimationFrame(loop);
+    }
+
+    resetGame();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
